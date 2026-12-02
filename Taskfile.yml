@@ -1,0 +1,29 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  new:
+    desc: 'Create a day from the template (usage: task new -- 5)'
+    requires:
+      vars: [CLI_ARGS]
+    vars:
+      DIR: '{{printf "%02d" (atoi .CLI_ARGS)}}'
+    cmds:
+      - mkdir -p {{.DIR}}
+      - cp template.py {{.DIR}}/main.py
+    status:
+      - test -f {{.DIR}}/main.py
+  
+  run:
+    desc: 'Run code from a given day (usage: task run -- 5)'
+    requires:
+      vars: [CLI_ARGS]
+    vars:
+      DIR: '{{printf "%02d" (atoi .CLI_ARGS)}}'
+    cmds:
+      - python3 {{.DIR}}/main.py
