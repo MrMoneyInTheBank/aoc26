@@ -19,7 +19,6 @@ def solve(path: Path, rev: bool) -> int:
         key=lambda pair: pair[0],
         reverse=rev,
     )[:3]
-    print(freq)
 
     return reduce(lambda acc, curr: acc * curr, [p[1] for p in freq], 1)
 
