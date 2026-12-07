@@ -1,0 +1,7 @@
+[project]
+name = "aoc2026"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "sympy>=1.14.0",
+]
