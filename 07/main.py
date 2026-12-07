@@ -3,61 +3,81 @@ from dataclasses import dataclass
 from sympy import Matrix
 
 
-@dataclass
-class Position:
+@dataclass(frozen=True)
+class AbsolutePosition:
     name: str
-    position_type: Literal["Absolute"] | Literal["Relative"]
-    offset: tuple[int, int] | None
-    source: str | None
-    between: tuple[str, str] | None
+    offset: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class RelativePosition:
+    name: str
+    source: str
+    offset: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class BetweenPosition:
+    name: str
+    sources: tuple[str, str]
+
+
+type Position = AbsolutePosition | RelativePosition | BetweenPosition
+
+
+def parse_offset(token: str) -> tuple[int, int]:
+    x, y = map(int, token.split(","))
+    return x, y
 
 
 def read(filename: str) -> tuple[list[Position], list[str]]:
     positions: list[Position] = []
-    labels: set[str] = set()
 
-    with open(filename + ".txt", "r") as file:
+    with open(f"{filename}.txt") as file:
         for line in file:
-            line = line.strip()
-            if not line:
+            tokens = line.split()
+
+            if not tokens:
                 continue
-            tokens: list[str] = line.split(" ")
-            labels.add(tokens[0])
+
+            name = tokens[0]
 
             if len(tokens) == 4:
-                x, y = list(map(int, tokens[-1].split(",")))
                 positions.append(
-                    Position(
-                        name=tokens[0],
-                        position_type="Absolute",
-                        offset=(x, y),
-                        source=None,
-                        between=None,
+                    AbsolutePosition(
+                        name=name,
+                        offset=parse_offset(tokens[-1]),
                     )
                 )
+
             elif tokens[2] == "between":
-                labels.update([tokens[3], tokens[5]])
                 positions.append(
-                    Position(
-                        name=tokens[0],
-                        position_type="Relative",
-                        offset=None,
-                        source=None,
-                        between=(tokens[3], tokens[5]),
+                    BetweenPosition(
+                        name=name,
+                        sources=(tokens[3], tokens[5]),
                     )
                 )
+
             else:
-                x, y = list(map(int, tokens[2].split(",")))
-                labels.add(tokens[-1])
                 positions.append(
-                    Position(
-                        name=tokens[0],
-                        position_type="Relative",
-                        offset=(x, y),
+                    RelativePosition(
+                        name=name,
                         source=tokens[-1],
-                        between=None,
+                        offset=parse_offset(tokens[2]),
                     )
                 )
+
+    labels: set[str] = set()
+
+    for pos in positions:
+        labels.add(pos.name)
+
+        match pos:
+            case RelativePosition(source=source):
+                labels.add(source)
+
+            case BetweenPosition(sources=(s1, s2)):
+                labels.update((s1, s2))
 
     return positions, sorted(labels)
 
@@ -68,34 +88,32 @@ def solve_axis(
     target: str,
     axis: Literal[0, 1],
 ) -> int:
-    col_map: dict[str, int] = {label: i for i, label in enumerate(labels)}
-    num_vars: int = len(labels)
+    col_map = {label: i for i, label in enumerate(labels)}
+    num_vars = len(labels)
     rows: list[list[int]] = []
 
     for pos in positions:
-        row: list[int] = [0] * (num_vars + 1)
+        row = [0] * (num_vars + 1)
 
-        if pos.position_type == "Absolute":
-            assert pos.offset is not None
-            row[col_map[pos.name]] = 1
-            row[-1] = pos.offset[axis]
-        elif pos.between is not None:
-            s1, s2 = pos.between
-            row[col_map[pos.name]] = 2
-            row[col_map[s1]] = -1
-            row[col_map[s2]] = -1
-        else:
-            assert pos.source is not None
-            assert pos.offset is not None
-            row[col_map[pos.name]] = 1
-            row[col_map[pos.source]] = -1
-            row[-1] = pos.offset[axis]
+        match pos:
+            case AbsolutePosition(name, offset):
+                row[col_map[name]] = 1
+                row[-1] = offset[axis]
+
+            case RelativePosition(name, source, offset):
+                row[col_map[name]] = 1
+                row[col_map[source]] = -1
+                row[-1] = offset[axis]
+
+            case BetweenPosition(name, (s1, s2)):
+                row[col_map[name]] = 2
+                row[col_map[s1]] = -1
+                row[col_map[s2]] = -1
 
         rows.append(row)
 
     reduced, pivots = Matrix(rows).rref()
-    target_col: int = col_map[target]
-    pivot_row: int = pivots.index(target_col)
+    pivot_row = pivots.index(col_map[target])
     return int(reduced[pivot_row, -1])
 
 
