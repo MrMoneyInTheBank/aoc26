@@ -1,17 +1,24 @@
 import sys
+from heapq import heappop, heappush
+from itertools import count
 from typing import Final, Literal, cast
 from collections import deque
-
-INT_MAX: int = sys.maxsize
-
-PATH: Final[str] = "."
-CRYSTAL: Final[str] = "#"
-ROBOT: Final[str] = "@"
-SHELTER: Final[str] = "S"
 
 type Position = tuple[int, int]
 type Node = Literal["."] | Literal["#"] | Literal["@"] | Literal["S"]
 type Map = list[Region]
+
+INT_MAX: int = sys.maxsize
+DIRECTIONS: Final[tuple[Position, Position, Position, Position]] = (
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+)
+PATH: Final[str] = "."
+CRYSTAL: Final[str] = "#"
+ROBOT: Final[str] = "@"
+SHELTER: Final[str] = "S"
 
 
 class Region:
@@ -28,11 +35,11 @@ class Region:
 
     @property
     def shelter_locations(self) -> list[Position]:
-        return self._locations(SHELTER)
+        return self._locations("S")
 
     @property
     def robot_locations(self) -> list[Position]:
-        return self._locations(ROBOT)
+        return self._locations("@")
 
     @property
     def shelter_count(self) -> int:
@@ -144,6 +151,91 @@ class Region:
 
         return total
 
+    def a_star(self) -> int:
+        starts = tuple(self.robot_locations)
+        shelters = self.shelter_locations
+
+        if len(starts) != len(shelters):
+            raise ValueError("Number of robots and shelters must match")
+
+        # Determine the unique reachable shelter for each robot.
+        targets: list[Position] = []
+
+        for robot in starts:
+            reachable = [shelter for shelter in shelters if shelter in self._bfs(robot)]
+
+            if len(reachable) != 1:
+                raise ValueError(f"Expected exactly one reachable shelter for {robot}")
+
+            targets.append(reachable[0])
+
+        if len(set(targets)) != len(targets):
+            raise ValueError("Multiple robots share a shelter")
+
+        # Precompute distances from each robot's target shelter.
+        distances = [self._bfs(target) for target in targets]
+
+        def heuristic(state: tuple[Position, ...]) -> int:
+            return max(dist[pos] for pos, dist in zip(state, distances))
+
+        def neighbors(state: tuple[Position, ...]):
+            for dr, dc in DIRECTIONS:
+                next_state = tuple(
+                    (
+                        (nr, nc)
+                        if (
+                            0 <= nr < len(self.grid)
+                            and 0 <= nc < len(self.grid[nr])
+                            and self.grid[nr][nc] != CRYSTAL
+                        )
+                        else (row, col)
+                    )
+                    for row, col in state
+                    for nr, nc in [(row + dr, col + dc)]
+                )
+
+                if next_state != state:
+                    yield next_state
+
+        goal = tuple(targets)
+
+        # A* search.
+        pq = []
+        tie_breaker = count()
+
+        heappush(
+            pq,
+            (heuristic(starts), 0, next(tie_breaker), starts),
+        )
+
+        best_cost = {starts: 0}
+
+        while pq:
+            _, cost, _, state = heappop(pq)
+
+            if cost != best_cost[state]:
+                continue
+
+            if state == goal:
+                return cost
+
+            for nxt in neighbors(state):
+                new_cost = cost + 1
+
+                if new_cost >= best_cost.get(nxt, INT_MAX):
+                    continue
+
+                best_cost[nxt] = new_cost
+
+                priority = new_cost + heuristic(nxt)
+
+                heappush(
+                    pq,
+                    (priority, new_cost, next(tie_breaker), nxt),
+                )
+
+        raise ValueError("No solution found")
+
     def __str__(self) -> str:
         return "\n".join("".join(row) for row in self.grid)
 
@@ -173,12 +265,14 @@ def read() -> Map:
     return res
 
 
-def solve(field: Map) -> int:
-    prod: int = 1
+def solve(field: Map) -> tuple[int, int]:
+    prod1: int = 1
+    prod2: int = 1
     for region in field:
-        prod *= region.hungarian()
+        prod1 *= region.hungarian()
+        prod2 *= region.a_star()
 
-    return prod
+    return prod1, prod2
 
 
 def main() -> None:
