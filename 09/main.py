@@ -1,116 +1,191 @@
+import sys
+import threading
 from typing import Final
 
 INPUT_FILEPATH: Final[str] = "input.txt"
+
+DELTA: Final[dict[str, tuple[int, int]]] = {
+    "U": (-1, 0),
+    "D": (1, 0),
+    "L": (0, -1),
+    "R": (0, 1),
+}
+CONNECTS: Final[dict[str, str]] = {
+    "|": "UD",
+    "-": "LR",
+    "F": "DR",
+    "7": "DL",
+    "L": "UR",
+    "J": "UL",
+}
+SHAPE: Final[dict[frozenset[str], str]] = {frozenset(v): k for k, v in CONNECTS.items()}
+TRACE_TO_TIME: Final[dict[str, int]] = {
+    "|": 2,
+    "-": 3,
+    "F": 5,
+    "7": 7,
+    "L": 11,
+    "J": 13,
+}
 
 
 def read() -> list[list[str]]:
     use_sample: str = input("Use sample (y/n): ")
     grid: list[list[str]] = []
-
     if use_sample == "n":
         with open(INPUT_FILEPATH, "r") as file:
             for line in file:
-                grid.append(list(line.strip()))
+                line = line.strip()
+                if line:
+                    grid.append(list(line))
     else:
         print("Paste sample (press Enter twice when done):\n")
         while True:
             line = input().strip()
             if not line:
                 break
-            grid.append(list(line.strip()))
-
+            grid.append(list(line))
     return grid
 
 
-def gen_trace(left: bool, right: bool, top: bool, bottom: bool) -> str:
-    if left and right:
-        return "-"
-    elif left and top:
-        return "J"
-    elif left and bottom:
-        return "7"
-    elif right and top:
-        return "L"
-    elif right and bottom:
-        return "F"
-    elif top and bottom:
-        return "|"
-    else:
-        raise RuntimeError("Get fucked")
+class State:
+    __slots__ = ("e", "deg", "other", "total")
+
+    def __init__(self, n_edges: int, n_tiles: int) -> None:
+        self.e: list[int] = [-1] * n_edges
+        self.deg: list[int] = [0] * n_tiles
+        self.other: list[int] = list(range(n_tiles))
+        self.total: int = 0
+
+    def copy(self) -> "State":
+        s = State.__new__(State)
+        s.e = self.e[:]
+        s.deg = self.deg[:]
+        s.other = self.other[:]
+        s.total = self.total
+        return s
 
 
 def solve(grid: list[list[str]]) -> int:
-    ROWS: int = len(grid)
-    COLS: int = len(grid[0])
-    DIRS: list[tuple[tuple[int, int], str]] = [
-        ((0, -1), "-FL"),
-        ((0, 1), "-7J"),
-        ((-1, 0), "|F7"),
-        ((1, 0), "|LJ"),
-    ]
-    search: list[tuple[int, int]] = [
-        (row, col)
-        for row in range(len(grid))
-        for col in range(len(grid[0]))
-        if grid[row][col] == "."
-    ]
+    R, C = len(grid), len(grid[0])
+    N = sum(ch != "#" for row in grid for ch in row)
 
-    def place(row: int, col: int) -> bool:  # True: placed, False: didn't place
-        certain: list[bool] = [False] * 4
-        possible: list[bool] = [False] * 4
+    # tile id = r * C + c. Edge ids: 2*t = edge t--(t+1), 2*t+1 = edge t--(t+C)
+    ends: list[tuple[int, int] | None] = [None] * (2 * R * C)
+    adj: list[list[tuple[int, int, str]]] = [[] for _ in range(R * C)]
+    edge_ids: list[int] = []
 
-        for idx, ((dr, dc), pointing) in enumerate(DIRS):
-            r, c = row + dr, col + dc
-
-            if not (0 <= r < ROWS and 0 <= c < COLS):
+    for r in range(R):
+        for c in range(C):
+            if grid[r][c] == "#":
                 continue
+            t = r * C + c
+            for d, (dr, dc) in DELTA.items():
+                nr, nc = r + dr, c + dc
+                if not (0 <= nr < R and 0 <= nc < C) or grid[nr][nc] == "#":
+                    continue
+                nb = nr * C + nc
+                if d == "R":
+                    eid = 2 * t
+                elif d == "L":
+                    eid = 2 * nb
+                elif d == "D":
+                    eid = 2 * t + 1
+                else:
+                    eid = 2 * nb + 1
+                adj[t].append((eid, nb, d))
+                if ends[eid] is None:
+                    ends[eid] = (min(t, nb), max(t, nb))
+                    edge_ids.append(eid)
+    edge_ids.sort()
 
-            trace = grid[r][c]
-            if trace in pointing:
-                certain[idx] = possible[idx] = True
-            elif trace == ".":
-                possible[idx] = True
-
-        if sum(certain) == 2:
-            chosen = certain
-        elif sum(possible) == 2:
-            chosen = possible
-        else:
+    def set_edge(s: State, eid: int, val: int, dirty: list[int]) -> bool:
+        cur = s.e[eid]
+        if cur == val:
+            return True
+        if cur != -1:
             return False
-
-        grid[row][col] = gen_trace(*chosen)
+        s.e[eid] = val
+        a, b = ends[eid]  # type: ignore[misc]
+        dirty.append(a)
+        dirty.append(b)
+        if val == 0:
+            return True
+        s.deg[a] += 1
+        s.deg[b] += 1
+        if s.deg[a] > 2 or s.deg[b] > 2:
+            return False
+        s.total += 1
+        ea, eb = s.other[a], s.other[b]
+        if ea == b:
+            return s.total == N
+        s.other[ea] = eb
+        s.other[eb] = ea
         return True
 
-    while search:
-        row, col = search.pop()
-        if grid[row][col] != ".":
-            continue
+    def propagate(s: State, dirty: list[int]) -> bool:
+        while dirty:
+            t = dirty.pop()
+            used = s.deg[t]
+            unk = [eid for eid, _, _ in adj[t] if s.e[eid] == -1]
+            if used > 2 or used + len(unk) < 2:
+                return False
+            if not unk:
+                continue
+            if used == 2:
+                val = 0
+            elif used + len(unk) == 2:
+                val = 1
+            else:
+                continue
+            for eid in unk:
+                if not set_edge(s, eid, val, dirty):
+                    return False
+        return True
 
-        if place(row, col):
-            for (dr, dc), _ in DIRS:
-                r, c = row + dr, col + dc
+    def search(s: State) -> State | None:
+        pick = next((eid for eid in edge_ids if s.e[eid] == -1), None)
+        if pick is None:
+            return s
+        for val in (1, 0):
+            n = s.copy()
+            dirty: list[int] = []
+            if set_edge(n, pick, val, dirty) and propagate(n, dirty):
+                res = search(n)
+                if res is not None:
+                    return res
+        return None
 
-                if 0 <= r < ROWS and 0 <= c < COLS and grid[r][c] == ".":
-                    search.append((r, c))
-        else:
-            continue
+    state = State(2 * R * C, R * C)
+    dirty: list[int] = []
+    for r in range(R):
+        for c in range(C):
+            ch = grid[r][c]
+            if ch in CONNECTS:
+                t = r * C + c
+                sides = [(eid, d in CONNECTS[ch]) for eid, _, d in adj[t]]
+                if sum(w for _, w in sides) != 2:
+                    raise RuntimeError(f"trace at {r},{c} points at a wall")
+                for eid, wanted in sides:
+                    if not set_edge(state, eid, 1 if wanted else 0, dirty):
+                        raise RuntimeError("input contradicts itself")
+    dirty.extend(r * C + c for r in range(R) for c in range(C) if grid[r][c] != "#")
+    if not propagate(state, dirty):
+        raise RuntimeError("no valid board")
 
-    TRACE_TO_TIME: dict[str, int] = {
-        "|": 2,
-        "-": 3,
-        "F": 5,
-        "7": 7,
-        "L": 11,
-        "J": 13,
-        "#": 0,
-        ".": 0,
-    }
-    time: int = 0
+    result = search(state)
+    if result is None:
+        raise RuntimeError("no valid board")
 
-    for row in range(ROWS):
-        for col in range(COLS):
-            time += TRACE_TO_TIME[grid[row][col]] * (1 + row + 1000 * col)
-
+    time = 0
+    for r in range(R):
+        for c in range(C):
+            if grid[r][c] == "#":
+                continue
+            t = r * C + c
+            dirs = frozenset(d for eid, _, d in adj[t] if result.e[eid] == 1)
+            grid[r][c] = SHAPE[dirs]
+            time += TRACE_TO_TIME[grid[r][c]] * (1 + r + 1000 * c)
     return time
 
 
@@ -119,4 +194,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    sys.setrecursionlimit(1_000_000)
+    threading.stack_size(512 * 1024 * 1024)
+    t = threading.Thread(target=main)
+    t.start()
+    t.join()
